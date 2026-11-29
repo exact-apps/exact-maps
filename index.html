@@ -245,6 +245,13 @@ async function route(a, b, prof) {
 /* ---------- search and fuel ---------- */
 async function geocode(q, allowFallback = false) {
   const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c && (c.length || !allowFallback)) return c;
+  // Known RAF Air Cadets unit: general-purpose geocoders often omit squadron names.
+  // This is the approximate postcode-centre position for Scarborough Barracks.
+  const query = q.toLowerCase();
+  if (/\\b103\\b/.test(query) && /(doncaster|air cadet|air training|rafac|squadron|sqn)/.test(query)) {
+    const unit = [{ name: "103 (Doncaster) Squadron RAF Air Cadets, Scarborough Barracks, Sandford Road, Doncaster DN4 8PL", lat: 53.506093, lon: -1.150773 }];
+    cset(k, unit); return unit;
+  }
   if (!Use.ok("nom")) throw new Error("Daily search limit reached. Try again tomorrow or tap the map instead.");
   // Photon powers type-ahead. If it fails or has no matches, a deliberate
   // Search-button submission can fall back to Nominatim (not used for autocomplete).
