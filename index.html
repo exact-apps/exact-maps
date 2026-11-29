@@ -73,6 +73,22 @@ body.nav .fabs{top:100px}body.nav .leaflet-top.leaflet-right{margin-top:84px}
 }
 @media(min-width:701px){.notice{left:422px}body.nav .notice{left:16px}.navbar,.bottombar{left:16px;right:auto;width:min(520px,calc(100vw - 32px))}}
 body.nav .panel{display:none}
+/* Map-first, Kagi-inspired visual refresh */
+.panel{top:18px;bottom:18px;width:min(368px,calc(100vw - 36px));border-radius:22px;padding:18px;background:color-mix(in srgb,var(--panel) 94%,transparent);backdrop-filter:blur(18px);box-shadow:0 14px 48px rgba(0,0,0,.22)}
+.brand{letter-spacing:.08em;font-size:12px}.brand-mark{border-radius:10px}
+.field{border-radius:14px;padding:13px 14px}.btn{border-radius:12px;transition:background .16s,border-color .16s,transform .16s}.btn:active,.fab:active{transform:scale(.97)}
+.fab{border-radius:15px;box-shadow:0 5px 20px rgba(0,0,0,.2);backdrop-filter:blur(14px)}
+.tabs{border-radius:14px}.tab-btn{border-radius:11px}.card{border-radius:18px}
+#sform{background:var(--elev);border:1px solid var(--line);padding:5px;border-radius:16px;gap:5px}
+#sform .field{border:0;background:transparent;box-shadow:none}#sform .btn{padding-inline:17px}
+#results li{gap:12px}
+.leaflet-control-zoom{border:1px solid var(--line2)!important;border-radius:14px!important;overflow:hidden;box-shadow:0 5px 20px rgba(0,0,0,.2)!important}
+.leaflet-control-zoom a{width:38px!important;height:38px!important;line-height:38px!important}
+.leaflet-control-attribution{backdrop-filter:blur(8px);border-radius:8px 0 0 0;padding:3px 6px!important}
+#layerMenu{position:fixed;z-index:950;right:62px;top:148px;display:grid;gap:6px;padding:8px;background:var(--panel);border:1px solid var(--line2);border-radius:16px;box-shadow:0 8px 28px rgba(0,0,0,.28);backdrop-filter:blur(16px)}
+#layerMenu .btn{white-space:nowrap;text-align:left;min-width:126px}
+#layerMenu .btn[aria-pressed=true]{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+@media(max-width:700px){.panel{left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));width:auto;max-height:54vh}#layerMenu{right:62px;top:148px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -86,11 +102,17 @@ body.nav .panel{display:none}
 </div>
 
 <div class="fabs">
-  <button class="fab" id="locate" type="button" aria-label="Show my location">⌖</button>
+  <button class="fab" id="locate" type="button" aria-label="Show my location" title="My location">⌖</button>
+  <button class="fab" id="layerBtn" type="button" aria-label="Change map style" title="Map style">▧</button>
   <button class="fab hidden" id="trafficBtn" type="button" aria-pressed="false">Traffic</button>
 </div>
 
 <div id="notice" class="notice hidden" role="status" aria-live="polite"></div>
+<div id="layerMenu" class="hidden" aria-label="Map style">
+  <button class="btn" type="button" data-layer="street" aria-pressed="true">Street map</button>
+  <button class="btn" type="button" data-layer="satellite" aria-pressed="false">Satellite</button>
+  <button class="btn" type="button" data-layer="dark" aria-pressed="false">Dark map</button>
+</div>
 <aside class="panel" id="panel">
   <button class="grab" id="grab" type="button" aria-label="Expand or collapse panel" aria-expanded="true"></button>
   <header class="ph">
@@ -409,8 +431,13 @@ function boot() {
       return L.TileLayer.prototype.getTileUrl.call(this, c);
     }
   });
-  const osm = new OSM("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin", attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' }).addTo(map);
-  let tileErr = 0; osm.on("tileerror", () => { if (++tileErr === 3) note("Map tiles are not loading. OpenStreetMap blocks them when the page is opened from a file or a preview, or when you are offline. Open the hosted https link.", true); });
+  const osm = new OSM("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin", attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' });
+  const satellite = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" });
+  const darkTiles = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { subdomains: "abcd", maxZoom: 20, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>' });
+  const mapLayers = { street: osm, satellite, dark: darkTiles };
+  let activeLayer = "street";
+  osm.addTo(map);
+  let tileErr = 0; osm.on("tileerror", () => { if (++tileErr === 3) note("Map tiles are not loading. Check your connection or open the hosted https link.", true); });
   TrafficLayer = L.TileLayer.extend({ getTileUrl(c) { if (!Use.ok("tt")) return BLANK; Use.inc("tt"); return L.TileLayer.prototype.getTileUrl.call(this, c); } });
   rg = L.layerGroup().addTo(map); fg = L.layerGroup().addTo(map);
   map.on("moveend", () => { const c = map.getCenter(); LS.set("em:view", [c.lat, c.lng]); LS.set("em:z", map.getZoom()); });
@@ -421,6 +448,16 @@ function boot() {
 
   document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("grab").onclick = () => { const m = $("panel").classList.toggle("min"); $("grab").setAttribute("aria-expanded", !m); };
+  $("layerBtn").onclick = () => $("layerMenu").classList.toggle("hidden");
+  $("layerMenu").onclick = e => {
+    const b = e.target.closest("[data-layer]"); if (!b) return;
+    const next = b.dataset.layer; if (!mapLayers[next] || next === activeLayer) { $("layerMenu").classList.add("hidden"); return; }
+    map.removeLayer(mapLayers[activeLayer]); activeLayer = next; mapLayers[activeLayer].addTo(map);
+    document.body.classList.toggle("dark", S.set.theme === "dark" && activeLayer !== "satellite");
+    document.querySelectorAll("#layerMenu [data-layer]").forEach(x => x.setAttribute("aria-pressed", x.dataset.layer === activeLayer));
+    $("layerMenu").classList.add("hidden");
+    note(next === "satellite" ? "Satellite imagery © Esri" : next === "dark" ? "Dark map selected" : "Street map selected");
+  };
   let searchTimer = null, searchSeq = 0;
   async function showSearchResults(q, seq, allowFallback = false) {
     const ul = $("results");
