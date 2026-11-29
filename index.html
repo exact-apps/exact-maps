@@ -162,6 +162,7 @@ const LS = {
   del(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
 const S = { set: { prof: "car", units: "km", theme: "dark", voice: true, primary: "ors", traffic: false, ...LS.get("em:set", {}) }, keys: { ors: "", gh: "", tt: "", ...LS.get("em:keys", {}) }, o: null, d: null, r: null };
+let userLoc = null; // current-device GPS position, used to bias worldwide place search
 const saveSet = () => LS.set("em:set", S.set);
 
 /* ---------- usage limits, throttling, caching ---------- */
@@ -244,7 +245,8 @@ async function route(a, b, prof) {
 
 /* ---------- search and fuel ---------- */
 async function geocode(q, allowFallback = false) {
-  const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c && (c.length || !allowFallback)) return c;
+  const near = userLoc || [map.getCenter().lat, map.getCenter().lng];
+  const k = "gc:" + q.toLowerCase() + ":" + near.map(x => x.toFixed(1)).join(","), c = cget(k, 864e5); if (c && (c.length || !allowFallback)) return c;
   // Known RAF Air Cadets unit: general-purpose geocoders often omit squadron names.
   // This is the approximate postcode-centre position for Scarborough Barracks.
   const query = q.toLowerCase();
@@ -257,7 +259,7 @@ async function geocode(q, allowFallback = false) {
   // Search-button submission can fall back to Nominatim (not used for autocomplete).
   Use.inc("nom");
   try {
-    const j = await jf(`https://photon.komoot.io/api/?limit=6&lang=en&q=${encodeURIComponent(q)}`);
+    const j = await jf(`https://photon.komoot.io/api/?limit=8&lang=en&lat=${near[0]}&lon=${near[1]}&zoom=10&q=${encodeURIComponent(q)}`);
     const r = (j.features || []).map(f => {
       const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
       return { name: [...new Set(parts)].join(", "), lat: +f.geometry.coordinates[1], lon: +f.geometry.coordinates[0] };
@@ -266,7 +268,8 @@ async function geocode(q, allowFallback = false) {
     if (!allowFallback) return [];
   } catch (err) { if (!allowFallback) throw err; }
   await gap("nom");
-  const n = await jf(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}`);
+  const delta = 1.5, viewbox = [near[1] - delta, near[0] + delta, near[1] + delta, near[0] - delta].join(",");
+  const n = await jf(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&viewbox=${viewbox}&q=${encodeURIComponent(q)}`);
   const fallback = (n || []).map(x => ({ name: x.display_name || x.name || q, lat: +x.lat, lon: +x.lon }))
     .filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
   if (fallback.length) cset(k, fallback);
@@ -382,7 +385,8 @@ function act(d) { const ll = d.ll.split(",").map(Number); map.closePopup(); if (
 function boot() {
   const secure = typeof location === "undefined" || (location.protocol !== "file:" && window.isSecureContext !== false);
   if (!secure) note("This page is not on a secure https link, so map tiles and GPS are blocked. Host the file (see README) and open the https link.", true);
-  map = L.map("map", { zoomControl: false }).setView(LS.get("em:view", [54.5, -3]), LS.get("em:z", 6));
+  const savedView = LS.get("em:view", null);
+  map = L.map("map", { zoomControl: false }).setView(savedView || [54.5, -3], LS.get("em:z", 6));
   L.control.zoom({ position: "topright" }).addTo(map);
   map.createPane("traffic").style.zIndex = 250;
   let warned = false;
@@ -441,6 +445,10 @@ function boot() {
   $("results").onclick = e => { const b = e.target.closest("[data-i]"); if (!b) return; const x = $("results")._r[+b.dataset.i]; setPoint("to", [x.lat, x.lon], x.name); map.setView([x.lat, x.lon], 14); plan(); };
   $("startNav").onclick = startNav; $("clearRoute").onclick = clearRoute; $("stopNav").onclick = stopNav;
   $("locate").onclick = async () => { if (N) { N.follow = true; if (N.pos) map.setView(N.pos, 16); return; } try { const p = await getPos(); if (me) map.removeLayer(me); me = L.circleMarker(p, { radius: 8, color: "#fff", fillColor: "#3b82f6", fillOpacity: 1, weight: 3 }).addTo(map); map.setView(p, 15); } catch (e) { note(e.message, true); } };
+  // Use the device's permission-approved location as the default map area and
+  // worldwide search ranking bias. If permission is denied, global search still works.
+  getPos().then(p => { userLoc = p; if (!savedView && !N) map.setView(p, 13); })
+    .catch(() => { userLoc = [map.getCenter().lat, map.getCenter().lng]; });
   $("muteBtn").onclick = () => { S.set.voice = !S.set.voice; saveSet(); renderSettings(); if (!S.set.voice) try { speechSynthesis.cancel(); } catch (e) {} };
   $("findFuel").onclick = async () => {
     const c = N?.pos || (S.o ? [S.o.lat, S.o.lon] : [map.getCenter().lat, map.getCenter().lng]), ul = $("fuelList"); ul.innerHTML = `<li class="muted">Searching…</li>`;
