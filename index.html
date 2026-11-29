@@ -523,7 +523,11 @@ function boot() {
     LS.set("em:keys", S.keys);
     if (!S.keys.tt) setTraffic(false);
     if (S.keys.mapbox && S.keys.mapbox !== oldMapbox) {
-      map.removeLayer(mapLayers[activeLayer]); mapLayers.street = mapboxLayer("streets-v12"); activeLayer = "street"; mapLayers.street.addTo(map);
+      map.removeLayer(mapLayers[activeLayer]);
+      mapLayers.street = mapboxLayer("streets-v12");
+      mapLayers.satellite = mapboxLayer("satellite-v9");
+      mapLayers.dark = mapboxLayer("dark-v11");
+      activeLayer = "street"; mapLayers.street.addTo(map);
     } else if (!S.keys.mapbox && oldMapbox) {
       map.removeLayer(mapLayers[activeLayer]); mapLayers.street = osm; activeLayer = "street"; osm.addTo(map);
     }
