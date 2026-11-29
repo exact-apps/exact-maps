@@ -107,7 +107,7 @@ body.nav .panel{display:none}
       <input class="field" id="q" type="search" placeholder="Search a place or address" aria-label="Search for a place or address" autocomplete="off" required>
       <button class="btn primary" type="submit">Search</button>
     </form>
-    <p class="note">Start typing (at least 3 characters) for place suggestions, or press Search. Tap the map to set a start or destination.</p>
+    <p class="note">Type 3 or more characters for suggestions. If suggestions fail, press Search to try the backup place finder.</p>
     <ul id="results" class="list"></ul>
     <div id="route" class="card hidden">
       <div class="rs"><b id="rsMain"></b><span id="rsSub" class="muted"></span></div>
@@ -151,7 +151,7 @@ body.nav .panel{display:none}
    optional TomTom traffic tiles; browser GPS and speech. Free services only, with daily self-limits, caching and fallbacks. */
 const CFG = {
   caps: { ors: 1800, gh: 400, osrm: 1500, nom: 600, ovp: 150, tt: 5000, osm: 30000 }, // our daily limits, below each provider's free limit
-  gaps: { osrm: 1100, ovp: 10000 }                                       // minimum ms between requests
+  gaps: { nom: 1100, osrm: 1100, ovp: 10000 }                                       // minimum ms between requests
 };
 const NAMES = { ors: "OpenRouteService routes", gh: "GraphHopper routes", osrm: "OSRM routes", nom: "Place searches (Photon)", ovp: "Fuel lookups", tt: "TomTom traffic tiles", osm: "OSM map tiles" };
 const $ = id => document.getElementById(id);
@@ -243,18 +243,27 @@ async function route(a, b, prof) {
 }
 
 /* ---------- search and fuel ---------- */
-async function geocode(q) {
+async function geocode(q, allowFallback = false) {
   const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c) return c;
   if (!Use.ok("nom")) throw new Error("Daily search limit reached. Try again tomorrow or tap the map instead.");
-  // Photon supports search-as-you-type; do not queue every keystroke behind a
-  // one-second throttle, or the newest query can appear to hang behind stale ones.
+  // Photon powers type-ahead. If it fails or has no matches, a deliberate
+  // Search-button submission can fall back to Nominatim (not used for autocomplete).
   Use.inc("nom");
-  const j = await jf(`https://photon.komoot.io/api/?limit=6&lang=en&q=${encodeURIComponent(q)}`);
-  const r = (j.features || []).map(f => {
-    const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
-    return { name: [...new Set(parts)].join(", "), lat: +f.geometry.coordinates[1], lon: +f.geometry.coordinates[0] };
-  }).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
-  cset(k, r); return r;
+  try {
+    const j = await jf(`https://photon.komoot.io/api/?limit=6&lang=en&q=${encodeURIComponent(q)}`);
+    const r = (j.features || []).map(f => {
+      const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
+      return { name: [...new Set(parts)].join(", "), lat: +f.geometry.coordinates[1], lon: +f.geometry.coordinates[0] };
+    }).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+    if (r.length) { cset(k, r); return r; }
+    if (!allowFallback) return [];
+  } catch (err) { if (!allowFallback) throw err; }
+  await gap("nom");
+  const n = await jf(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}`);
+  const fallback = (n || []).map(x => ({ name: x.display_name || x.name || q, lat: +x.lat, lon: +x.lon }))
+    .filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+  if (fallback.length) cset(k, fallback);
+  return fallback;
 }
 async function fuel(c) {
   const k = `fu:${c[0].toFixed(2)},${c[1].toFixed(2)}`, hit = cget(k, 30 * 60e3); if (hit) return hit;
@@ -395,12 +404,12 @@ function boot() {
   document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("grab").onclick = () => { const m = $("panel").classList.toggle("min"); $("grab").setAttribute("aria-expanded", !m); };
   let searchTimer = null, searchSeq = 0;
-  async function showSearchResults(q, seq) {
+  async function showSearchResults(q, seq, allowFallback = false) {
     const ul = $("results");
     if (q.length < 3) { ul.innerHTML = q ? `<li class="muted">Type at least 3 characters…</li>` : ""; ul._r = []; return; }
     ul.innerHTML = `<li class="muted">Searching places…</li>`;
     try {
-      const r = await geocode(q);
+      const r = await geocode(q, allowFallback);
       if (seq !== searchSeq || $("q").value.trim() !== q) return;
       ul.innerHTML = r.length ? r.map((x, i) => `<li><span>${esc(x.name.split(",").slice(0, 2).join(","))}<small>${esc(x.name.split(",").slice(2).join(",").trim())}</small></span><button class="btn primary" data-i="${i}">Go</button></li>`).join("") : `<li class="muted">No places found.</li>`;
       ul._r = r;
