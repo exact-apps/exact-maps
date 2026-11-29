@@ -244,7 +244,7 @@ async function route(a, b, prof) {
 
 /* ---------- search and fuel ---------- */
 async function geocode(q, allowFallback = false) {
-  const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c) return c;
+  const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c && (c.length || !allowFallback)) return c;
   if (!Use.ok("nom")) throw new Error("Daily search limit reached. Try again tomorrow or tap the map instead.");
   // Photon powers type-ahead. If it fails or has no matches, a deliberate
   // Search-button submission can fall back to Nominatim (not used for autocomplete).
@@ -429,7 +429,7 @@ function boot() {
     const q = $("q").value.trim(); if (!q) return;
     clearTimeout(searchTimer);
     const seq = ++searchSeq;
-    await showSearchResults(q, seq);
+    await showSearchResults(q, seq, true);
   };
   $("results").onclick = e => { const b = e.target.closest("[data-i]"); if (!b) return; const x = $("results")._r[+b.dataset.i]; setPoint("to", [x.lat, x.lon], x.name); map.setView([x.lat, x.lon], 14); plan(); };
   $("startNav").onclick = startNav; $("clearRoute").onclick = clearRoute; $("stopNav").onclick = stopNav;
