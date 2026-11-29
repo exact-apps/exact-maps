@@ -107,7 +107,7 @@ body.nav .panel{display:none}
       <input class="field" id="q" type="search" placeholder="Search a place or address" aria-label="Search for a place or address" autocomplete="off" required>
       <button class="btn primary" type="submit">Search</button>
     </form>
-    <p class="note">Results appear when you press Search. Tap the map to set a start or destination.</p>
+    <p class="note">Start typing (at least 3 characters) for place suggestions, or press Search. Tap the map to set a start or destination.</p>
     <ul id="results" class="list"></ul>
     <div id="route" class="card hidden">
       <div class="rs"><b id="rsMain"></b><span id="rsSub" class="muted"></span></div>
@@ -151,7 +151,7 @@ body.nav .panel{display:none}
    optional TomTom traffic tiles; browser GPS and speech. Free services only, with daily self-limits, caching and fallbacks. */
 const CFG = {
   caps: { ors: 1800, gh: 400, osrm: 1500, nom: 600, ovp: 150, tt: 5000, osm: 30000 }, // our daily limits, below each provider's free limit
-  gaps: { nom: 1100, osrm: 1100, ovp: 10000 }                                       // minimum ms between requests
+  gaps: { osrm: 1100, ovp: 10000 }                                       // minimum ms between requests
 };
 const NAMES = { ors: "OpenRouteService routes", gh: "GraphHopper routes", osrm: "OSRM routes", nom: "Place searches (Photon)", ovp: "Fuel lookups", tt: "TomTom traffic tiles", osm: "OSM map tiles" };
 const $ = id => document.getElementById(id);
@@ -246,8 +246,9 @@ async function route(a, b, prof) {
 async function geocode(q) {
   const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c) return c;
   if (!Use.ok("nom")) throw new Error("Daily search limit reached. Try again tomorrow or tap the map instead.");
-  await gap("nom"); Use.inc("nom");
-  // Photon supports search-as-you-type; the public Nominatim service does not.
+  // Photon supports search-as-you-type; do not queue every keystroke behind a
+  // one-second throttle, or the newest query can appear to hang behind stale ones.
+  Use.inc("nom");
   const j = await jf(`https://photon.komoot.io/api/?limit=6&lang=en&q=${encodeURIComponent(q)}`);
   const r = (j.features || []).map(f => {
     const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
@@ -412,7 +413,7 @@ function boot() {
   $("q").oninput = () => {
     clearTimeout(searchTimer);
     const q = $("q").value.trim(), seq = ++searchSeq;
-    searchTimer = setTimeout(() => showSearchResults(q, seq), 350);
+    searchTimer = setTimeout(() => showSearchResults(q, seq), 500);
   };
   $("sform").onsubmit = async e => {
     e.preventDefault();
