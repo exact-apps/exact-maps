@@ -140,7 +140,7 @@ body.nav .panel{display:none}
     <div class="card"><h3>Usage today</h3><p class="muted">The app stops using a service before its free limit. Counts reset each day (UTC).</p><div id="usage"></div></div>
     <div class="card set"><div><h3>Saved data</h3><p class="muted">Clears cached searches and fuel lookups. Usage counts are kept.</p></div><button class="btn" id="clearCache" type="button">Clear cache</button></div>
   </section>
-  <footer class="foot">Map data © OpenStreetMap contributors (ODbL). Routing: OpenRouteService, OSRM (FOSSGIS) or GraphHopper. Search: Nominatim. Fuel: Overpass. Traffic: TomTom (optional).</footer>
+  <footer class="foot">Map data © OpenStreetMap contributors (ODbL). Routing: OpenRouteService, OSRM (FOSSGIS) or GraphHopper. Search: Photon (OpenStreetMap). Fuel: Overpass. Traffic: TomTom (optional).</footer>
 </aside>
 
 <div id="bottombar" class="bottombar hidden"><div><b id="bbMain">–</b><span id="bbSub" class="muted"></span></div><button class="btn danger" id="stopNav" type="button">Stop</button></div>
@@ -153,7 +153,7 @@ const CFG = {
   caps: { ors: 1800, gh: 400, osrm: 1500, nom: 600, ovp: 150, tt: 5000, osm: 30000 }, // our daily limits, below each provider's free limit
   gaps: { nom: 1100, osrm: 1100, ovp: 10000 }                                       // minimum ms between requests
 };
-const NAMES = { ors: "OpenRouteService routes", gh: "GraphHopper routes", osrm: "OSRM routes", nom: "Place searches", ovp: "Fuel lookups", tt: "TomTom traffic tiles", osm: "OSM map tiles" };
+const NAMES = { ors: "OpenRouteService routes", gh: "GraphHopper routes", osrm: "OSRM routes", nom: "Place searches (Photon)", ovp: "Fuel lookups", tt: "TomTom traffic tiles", osm: "OSM map tiles" };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const LS = {
@@ -247,8 +247,13 @@ async function geocode(q) {
   const k = "gc:" + q.toLowerCase(), c = cget(k, 864e5); if (c) return c;
   if (!Use.ok("nom")) throw new Error("Daily search limit reached. Try again tomorrow or tap the map instead.");
   await gap("nom"); Use.inc("nom");
-  const j = await jf(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}`);
-  const r = j.map(x => ({ name: x.display_name, lat: +x.lat, lon: +x.lon })); cset(k, r); return r;
+  // Photon supports search-as-you-type; the public Nominatim service does not.
+  const j = await jf(`https://photon.komoot.io/api/?limit=6&lang=en&q=${encodeURIComponent(q)}`);
+  const r = (j.features || []).map(f => {
+    const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
+    return { name: [...new Set(parts)].join(", "), lat: +f.geometry.coordinates[1], lon: +f.geometry.coordinates[0] };
+  }).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+  cset(k, r); return r;
 }
 async function fuel(c) {
   const k = `fu:${c[0].toFixed(2)},${c[1].toFixed(2)}`, hit = cget(k, 30 * 60e3); if (hit) return hit;
@@ -388,10 +393,33 @@ function boot() {
 
   document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("grab").onclick = () => { const m = $("panel").classList.toggle("min"); $("grab").setAttribute("aria-expanded", !m); };
+  let searchTimer = null, searchSeq = 0;
+  async function showSearchResults(q, seq) {
+    const ul = $("results");
+    if (q.length < 3) { ul.innerHTML = q ? `<li class="muted">Type at least 3 characters…</li>` : ""; ul._r = []; return; }
+    ul.innerHTML = `<li class="muted">Searching places…</li>`;
+    try {
+      const r = await geocode(q);
+      if (seq !== searchSeq || $("q").value.trim() !== q) return;
+      ul.innerHTML = r.length ? r.map((x, i) => `<li><span>${esc(x.name.split(",").slice(0, 2).join(","))}<small>${esc(x.name.split(",").slice(2).join(",").trim())}</small></span><button class="btn primary" data-i="${i}">Go</button></li>`).join("") : `<li class="muted">No places found.</li>`;
+      ul._r = r;
+    } catch (err) {
+      if (seq !== searchSeq) return;
+      ul.innerHTML = "";
+      note(err.message || "Search failed. Check your connection.", true);
+    }
+  }
+  $("q").oninput = () => {
+    clearTimeout(searchTimer);
+    const q = $("q").value.trim(), seq = ++searchSeq;
+    searchTimer = setTimeout(() => showSearchResults(q, seq), 350);
+  };
   $("sform").onsubmit = async e => {
-    e.preventDefault(); const q = $("q").value.trim(); if (!q) return; const ul = $("results"); ul.innerHTML = `<li class="muted">Searching…</li>`;
-    try { const r = await geocode(q); ul.innerHTML = r.length ? r.map((x, i) => `<li><span>${esc(x.name.split(",").slice(0, 2).join(","))}<small>${esc(x.name.split(",").slice(2).join(",").trim())}</small></span><button class="btn primary" data-i="${i}">Go</button></li>`).join("") : `<li class="muted">No places found.</li>`; ul._r = r; }
-    catch (err) { ul.innerHTML = ""; note(err.message || "Search failed. Check your connection.", true); }
+    e.preventDefault();
+    const q = $("q").value.trim(); if (!q) return;
+    clearTimeout(searchTimer);
+    const seq = ++searchSeq;
+    await showSearchResults(q, seq);
   };
   $("results").onclick = e => { const b = e.target.closest("[data-i]"); if (!b) return; const x = $("results")._r[+b.dataset.i]; setPoint("to", [x.lat, x.lon], x.name); map.setView([x.lat, x.lon], 14); plan(); };
   $("startNav").onclick = startNav; $("clearRoute").onclick = clearRoute; $("stopNav").onclick = stopNav;
