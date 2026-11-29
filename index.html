@@ -363,10 +363,21 @@ function boot() {
   map = L.map("map", { zoomControl: false }).setView(LS.get("em:view", [54.5, -3]), LS.get("em:z", 6));
   L.control.zoom({ position: "topright" }).addTo(map);
   map.createPane("traffic").style.zIndex = 250;
-  const OSM = L.TileLayer.extend({ getTileUrl(c) { return Use.ok("osm") ? L.TileLayer.prototype.getTileUrl.call(this, c) : BLANK; } });
+  let warned = false;
+  const OSM = L.TileLayer.extend({
+    getTileUrl(c) {
+      // Count at URL creation, before the browser starts the request. This prevents
+      // concurrent tile loads from slipping past the daily cap.
+      if (!Use.ok("osm")) {
+        if (!warned) { warned = true; note("Daily map tile limit reached. Map tiles are paused until tomorrow.", true); }
+        return BLANK;
+      }
+      Use.inc("osm");
+      return L.TileLayer.prototype.getTileUrl.call(this, c);
+    }
+  });
   const osm = new OSM("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin", attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' }).addTo(map);
   let tileErr = 0; osm.on("tileerror", () => { if (++tileErr === 3) note("Map tiles are not loading. OpenStreetMap blocks them when the page is opened from a file or a preview, or when you are offline. Open the hosted https link.", true); });
-  let warned = false; osm.on("tileloadstart", () => { if (Use.ok("osm")) Use.inc("osm"); if (!warned && Use.get("osm") >= CFG.caps.osm) { warned = true; note("Daily map tile limit reached. Map tiles are paused until tomorrow.", true); } });
   TrafficLayer = L.TileLayer.extend({ getTileUrl(c) { if (!Use.ok("tt")) return BLANK; Use.inc("tt"); return L.TileLayer.prototype.getTileUrl.call(this, c); } });
   rg = L.layerGroup().addTo(map); fg = L.layerGroup().addTo(map);
   map.on("moveend", () => { const c = map.getCenter(); LS.set("em:view", [c.lat, c.lng]); LS.set("em:z", map.getZoom()); });
