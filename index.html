@@ -248,30 +248,37 @@ async function geocode(q, allowFallback = false) {
   const near = userLoc || [map.getCenter().lat, map.getCenter().lng];
   const k = "gc:" + q.toLowerCase() + ":" + near.map(x => x.toFixed(1)).join(","), c = cget(k, 864e5); if (c && (c.length || !allowFallback)) return c;
   // Known RAF Air Cadets unit: general-purpose geocoders often omit squadron names.
-  // This is the approximate postcode-centre position for Scarborough Barracks.
-  const query = q.toLowerCase();
-  if (/\\b103\\b/.test(query) && /(doncaster|air cadet|air training|rafac|squadron|sqn)/.test(query)) {
+  if (/\b103\b/.test(q.toLowerCase()) && /(doncaster|air cadet|air training|rafac|squadron|sqn)/.test(q.toLowerCase())) {
     const unit = [{ name: "103 (Doncaster) Squadron RAF Air Cadets, Scarborough Barracks, Sandford Road, Doncaster DN4 8PL", lat: 53.506093, lon: -1.150773 }];
     cset(k, unit); return unit;
   }
   if (!Use.ok("nom")) throw new Error("Daily search limit reached. Try again tomorrow or tap the map instead.");
-  // Photon powers type-ahead. If it fails or has no matches, a deliberate
-  // Search-button submission can fall back to Nominatim (not used for autocomplete).
+  // Fast local-biased Photon suggestions. A deliberate Search also tries
+  // an unbiased worldwide Photon query and Nominatim if local search is empty.
   Use.inc("nom");
+  const toPlaces = j => (j.features || []).map(f => {
+    const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
+    return { name: [...new Set(parts)].join(", "), lat: +f.geometry.coordinates[1], lon: +f.geometry.coordinates[0] };
+  }).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
   try {
-    const j = await jf(`https://photon.komoot.io/api/?limit=8&lang=en&lat=${near[0]}&lon=${near[1]}&zoom=10&q=${encodeURIComponent(q)}`);
-    const r = (j.features || []).map(f => {
-      const p = f.properties || {}, parts = [p.name, p.street && p.housenumber ? p.street + " " + p.housenumber : p.street, p.postcode, p.city || p.district, p.state, p.country].filter(Boolean);
-      return { name: [...new Set(parts)].join(", "), lat: +f.geometry.coordinates[1], lon: +f.geometry.coordinates[0] };
-    }).filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
-    if (r.length) { cset(k, r); return r; }
+    const local = toPlaces(await jf(\`https://photon.komoot.io/api/?limit=8&lang=en&lat=\${near[0]}&lon=\${near[1]}&zoom=10&q=\${encodeURIComponent(q)}\`));
+    if (local.length) { cset(k, local); return local; }
     if (!allowFallback) return [];
+    const global = toPlaces(await jf(\`https://photon.komoot.io/api/?limit=8&lang=en&q=\${encodeURIComponent(q)}\`));
+    if (global.length) { cset(k, global); return global; }
   } catch (err) { if (!allowFallback) throw err; }
+  if (!allowFallback) return [];
   await gap("nom");
   const delta = 1.5, viewbox = [near[1] - delta, near[0] + delta, near[1] + delta, near[0] - delta].join(",");
-  const n = await jf(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&viewbox=${viewbox}&q=${encodeURIComponent(q)}`);
-  const fallback = (n || []).map(x => ({ name: x.display_name || x.name || q, lat: +x.lat, lon: +x.lon }))
+  let n = await jf(\`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&viewbox=\${viewbox}&q=\${encodeURIComponent(q)}\`);
+  let fallback = (n || []).map(x => ({ name: x.display_name || x.name || q, lat: +x.lat, lon: +x.lon }))
     .filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+  if (!fallback.length) {
+    await gap("nom");
+    n = await jf(\`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&q=\${encodeURIComponent(q)}\`);
+    fallback = (n || []).map(x => ({ name: x.display_name || x.name || q, lat: +x.lat, lon: +x.lon }))
+      .filter(x => Number.isFinite(x.lat) && Number.isFinite(x.lon));
+  }
   if (fallback.length) cset(k, fallback);
   return fallback;
 }
