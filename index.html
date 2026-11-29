@@ -156,6 +156,8 @@ body.nav .panel{display:none}
       <p class="muted">Stored only in this browser. Never create extra accounts or keys to get around limits.</p>
       <label class="kl" for="kors">OpenRouteService key <a href="https://account.heigit.org/" target="_blank" rel="noopener">get one free</a></label><input class="field" id="kors" type="password" autocomplete="off">
       <label class="kl" for="kgh">GraphHopper key (free, non-commercial) <a href="https://www.graphhopper.com/" target="_blank" rel="noopener">get one free</a></label><input class="field" id="kgh" type="password" autocomplete="off">
+      <label class="kl" for="kmb">Mapbox public access token <a href="https://account.mapbox.com/access-tokens/" target="_blank" rel="noopener">get a token</a></label><input class="field" id="kmb" type="password" autocomplete="off" placeholder="pk.…">
+      <p class="muted">Mapbox street, satellite and dark styles. Token stored only in this browser.</p>
       <label class="kl" for="ktt">TomTom key (optional traffic layer) <a href="https://developer.tomtom.com/" target="_blank" rel="noopener">get one free</a></label><input class="field" id="ktt" type="password" autocomplete="off">
       <div class="row"><button class="btn primary" id="saveKeys" type="button">Save keys</button><button class="btn" id="clearKeys" type="button">Remove keys</button></div>
     </div>
@@ -183,7 +185,7 @@ const LS = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} }
 };
-const S = { set: { prof: "car", units: "km", theme: "dark", voice: true, primary: "ors", traffic: false, ...LS.get("em:set", {}) }, keys: { ors: "", gh: "", tt: "", ...LS.get("em:keys", {}) }, o: null, d: null, r: null };
+const S = { set: { prof: "car", units: "km", theme: "dark", voice: true, primary: "ors", traffic: false, ...LS.get("em:set", {}) }, keys: { ors: "", gh: "", tt: "", mapbox: "", ...LS.get("em:keys", {}) }, o: null, d: null, r: null };
 let userLoc = null; // current-device GPS position, used to bias worldwide place search
 const saveSet = () => LS.set("em:set", S.set);
 
@@ -399,7 +401,7 @@ function renderUse() {
 function applyTheme() { document.body.classList.toggle("dark", S.set.theme === "dark"); document.body.classList.toggle("light", S.set.theme === "light"); document.querySelector('meta[name="theme-color"]').content = S.set.theme === "dark" ? "#000000" : "#f2f2f3"; if (S.r && rg) drawRoute(); }
 function renderSettings() {
   document.querySelectorAll(".seg").forEach(g => g.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", S.set[g.dataset.key] === b.dataset.v)));
-  $("voiceSw").checked = !!S.set.voice; $("primary").value = S.set.primary; $("kors").value = S.keys.ors; $("kgh").value = S.keys.gh; $("ktt").value = S.keys.tt;
+  $("voiceSw").checked = !!S.set.voice; $("primary").value = S.set.primary; $("kors").value = S.keys.ors; $("kgh").value = S.keys.gh; $("ktt").value = S.keys.tt; $("kmb").value = S.keys.mapbox || "";
   $("trafficBtn").classList.toggle("hidden", !S.keys.tt); $("muteBtn").textContent = S.set.voice ? "Voice on" : "Voice off"; $("muteBtn").setAttribute("aria-pressed", !S.set.voice); renderUse();
 }
 function setTraffic(on) {
@@ -432,11 +434,16 @@ function boot() {
     }
   });
   const osm = new OSM("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin", attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors' });
-  const satellite = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" });
-  const darkTiles = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { subdomains: "abcd", maxZoom: 20, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/attributions">CARTO</a>' });
-  const mapLayers = { street: osm, satellite, dark: darkTiles };
+  const mapboxLayer = style => L.tileLayer(
+    `https://api.mapbox.com/styles/v1/mapbox/${style}/tiles/512/{z}/{x}/{y}?access_token=${encodeURIComponent(S.keys.mapbox || "")}`,
+    { tileSize: 512, zoomOffset: -1, maxZoom: 22, attribution: '© <a href="https://www.mapbox.com/about/maps/">Mapbox</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }
+  );
+  const satellite = mapboxLayer("satellite-v9");
+  const darkTiles = mapboxLayer("dark-v11");
+  const mapboxStreet = mapboxLayer("streets-v12");
+  const mapLayers = { street: S.keys.mapbox ? mapboxStreet : osm, satellite, dark: darkTiles };
   let activeLayer = "street";
-  osm.addTo(map);
+  mapLayers.street.addTo(map);
   let tileErr = 0; osm.on("tileerror", () => { if (++tileErr === 3) note("Map tiles are not loading. Check your connection or open the hosted https link.", true); });
   TrafficLayer = L.TileLayer.extend({ getTileUrl(c) { if (!Use.ok("tt")) return BLANK; Use.inc("tt"); return L.TileLayer.prototype.getTileUrl.call(this, c); } });
   rg = L.layerGroup().addTo(map); fg = L.layerGroup().addTo(map);
@@ -448,7 +455,10 @@ function boot() {
 
   document.querySelectorAll(".tab-btn").forEach(b => b.onclick = () => showTab(b.dataset.tab));
   $("grab").onclick = () => { const m = $("panel").classList.toggle("min"); $("grab").setAttribute("aria-expanded", !m); };
-  $("layerBtn").onclick = () => $("layerMenu").classList.toggle("hidden");
+  $("layerBtn").onclick = () => {
+    if (!S.keys.mapbox) { note("Add a Mapbox public access token in Settings to enable Mapbox styles.", true); showTab("settings"); return; }
+    $("layerMenu").classList.toggle("hidden");
+  };
   $("layerMenu").onclick = e => {
     const b = e.target.closest("[data-layer]"); if (!b) return;
     const next = b.dataset.layer; if (!mapLayers[next] || next === activeLayer) { $("layerMenu").classList.add("hidden"); return; }
@@ -507,8 +517,24 @@ function boot() {
   $("voiceSw").onchange = e => { S.set.voice = e.target.checked; saveSet(); renderSettings(); };
   $("testVoice").onclick = () => { const v = S.set.voice; S.set.voice = true; speak("In 300 metres, turn left onto High Street."); S.set.voice = v; };
   $("primary").onchange = e => { S.set.primary = e.target.value; saveSet(); };
-  $("saveKeys").onclick = () => { S.keys = { ors: $("kors").value.trim(), gh: $("kgh").value.trim(), tt: $("ktt").value.trim() }; LS.set("em:keys", S.keys); if (!S.keys.tt) setTraffic(false); renderSettings(); note("Keys saved on this device only."); };
-  $("clearKeys").onclick = () => { S.keys = { ors: "", gh: "", tt: "" }; LS.del("em:keys"); setTraffic(false); renderSettings(); note("Keys removed."); };
+  $("saveKeys").onclick = () => {
+    const oldMapbox = S.keys.mapbox || "";
+    S.keys = { ors: $("kors").value.trim(), gh: $("kgh").value.trim(), tt: $("ktt").value.trim(), mapbox: $("kmb").value.trim() };
+    LS.set("em:keys", S.keys);
+    if (!S.keys.tt) setTraffic(false);
+    if (S.keys.mapbox && S.keys.mapbox !== oldMapbox) {
+      map.removeLayer(mapLayers[activeLayer]); mapLayers.street = mapboxLayer("streets-v12"); activeLayer = "street"; mapLayers.street.addTo(map);
+    } else if (!S.keys.mapbox && oldMapbox) {
+      map.removeLayer(mapLayers[activeLayer]); mapLayers.street = osm; activeLayer = "street"; osm.addTo(map);
+    }
+    renderSettings(); note(S.keys.mapbox ? "Mapbox token saved on this device. Mapbox styles are ready." : "Keys saved. OpenStreetMap remains active until you add a Mapbox token.");
+  };
+  $("clearKeys").onclick = () => {
+    S.keys = { ors: "", gh: "", tt: "", mapbox: "" }; LS.del("em:keys"); setTraffic(false);
+    if (activeLayer !== "street") map.removeLayer(mapLayers[activeLayer]);
+    mapLayers.street = osm; activeLayer = "street"; if (!map.hasLayer(osm)) osm.addTo(map);
+    renderSettings(); note("Keys removed. OpenStreetMap is active.");
+  };
   $("trafficBtn").onclick = () => setTraffic(!S.set.traffic);
   $("clearCache").onclick = () => { Object.keys(localStorage).filter(k => k.startsWith("em:c:")).forEach(k => LS.del(k)); RC.clear(); note("Cache cleared."); };
   Object.keys(localStorage).filter(k => k.startsWith("em:c:")).forEach(k => { const c = LS.get(k, null); if (!c || Date.now() - c.t > 864e5) LS.del(k); });
